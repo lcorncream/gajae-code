@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added secret-free credential identity listing and effective runtime/session-sticky selector lookup APIs for process-local OAuth account selection.
+
 ## [0.10.0] - 2026-07-12
 ### Fixed
 

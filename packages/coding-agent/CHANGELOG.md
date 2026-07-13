@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added a native TUI `/account` selector for switching the current process between stored Anthropic and OpenAI Codex OAuth accounts without changing `/model` or persistent credential defaults. Account rows show only masked email addresses, highlight the effective runtime/session-sticky account, and never render credential secrets or stored account/project identifiers.
+
 ## [0.10.1] - 2026-07-13
 
 ### Added

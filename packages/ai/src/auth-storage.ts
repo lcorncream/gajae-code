@@ -83,6 +83,18 @@ export interface StoredAuthCredential {
 	credential: AuthCredential;
 	disabledCause: string | null;
 }
+/**
+ * Secret-free identity metadata for one stored credential.
+ *
+ * The credential payload itself is intentionally not exposed here.
+ */
+export interface AuthCredentialIdentity {
+	id: number;
+	type: AuthCredential["type"];
+	email?: string;
+	accountId?: string;
+	projectId?: string;
+}
 
 /**
  * Per-credential health record returned by {@link AuthStorage.checkCredentials}.
@@ -872,6 +884,42 @@ export class AuthStorage {
 	removeRuntimeCredentialSelector(provider: string): void {
 		this.#runtimeCredentialSelectors.delete(resolveOAuthStorageProvider(provider));
 	}
+	/**
+	 * List secret-free identity metadata for active credentials belonging to a provider.
+	 * Returned objects are defensive copies and never contain access, refresh, or API keys.
+	 */
+	listCredentialIdentities(provider: string): AuthCredentialIdentity[] {
+		return this.#getStoredCredentials(provider).map(({ id, credential }) => {
+			if (credential.type !== "oauth") return { id, type: credential.type };
+			return {
+				id,
+				type: credential.type,
+				...(credential.email ? { email: credential.email } : {}),
+				...(credential.accountId ? { accountId: credential.accountId } : {}),
+				...(credential.projectId ? { projectId: credential.projectId } : {}),
+			};
+		});
+	}
+
+	/**
+	 * Resolve the effective credential selector without exposing credential secrets.
+	 * A valid runtime selector wins; a stale runtime selector falls back to the
+	 * valid session-sticky credential.
+	 */
+	getEffectiveSelectedCredentialSelector(provider: string, sessionId?: string): AuthCredentialSelector | undefined {
+		const storageProvider = resolveOAuthStorageProvider(provider);
+		const runtimeSelector = this.#runtimeCredentialSelectors.get(storageProvider);
+		if (runtimeSelector) {
+			const selected = this.#findCredentialBySelector(storageProvider, runtimeSelector);
+			if (selected) return this.#canonicalSelectorForStoredCredential(selected);
+		}
+
+		const sessionCredential = this.#getSessionCredential(storageProvider, sessionId);
+		if (!sessionCredential) return undefined;
+		const stored = this.#getStoredCredentials(storageProvider)[sessionCredential.index];
+		if (!stored || stored.credential.type !== sessionCredential.type) return undefined;
+		return this.#canonicalSelectorForStoredCredential(stored);
+	}
 
 	/**
 	 * Remove a runtime API key override.
@@ -1180,6 +1228,17 @@ export class AuthStorage {
 			if (entry && this.#credentialMatchesSelector(entry, selector)) return { ...entry, index };
 		}
 		return undefined;
+	}
+	#canonicalSelectorForStoredCredential(entry: StoredCredential): AuthCredentialSelector {
+		if (entry.credential.type === "oauth") {
+			const email = entry.credential.email?.trim();
+			if (email) return { kind: "email", value: email };
+			const accountId = entry.credential.accountId?.trim();
+			if (accountId) return { kind: "account", value: accountId };
+			const projectId = entry.credential.projectId?.trim();
+			if (projectId) return { kind: "project", value: projectId };
+		}
+		return { kind: "id", value: String(entry.id) };
 	}
 
 	#getCredentialSelector(provider: string, options?: AuthApiKeyOptions): AuthCredentialSelector | undefined {

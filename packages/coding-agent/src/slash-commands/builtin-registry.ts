@@ -53,6 +53,12 @@ import {
 } from "../setup/provider-onboarding";
 import { parseThinkingLevel } from "../thinking";
 import { getDisplayChangelogEntries } from "../utils/changelog";
+import {
+	credentialSelectorsEqual,
+	normalizeAccountProvider,
+	type SelectableOAuthAccount,
+	selectableOAuthAccountsForProvider,
+} from "./helpers/account-selection";
 import { buildContextReportText } from "./helpers/context-report";
 import { buildFastStatusReport } from "./helpers/fast-status-report";
 import { formatDuration } from "./helpers/format";
@@ -452,6 +458,79 @@ async function handleEffortCommand(
 	);
 	return commandConsumed();
 }
+const ACCOUNT_AUTO_OPTION = "Automatic selection";
+const ACCOUNT_CURRENT_MARKER = " (current)";
+
+function clearAccountCommandInput(runtime: TuiSlashCommandRuntime): void {
+	runtime.ctx.editor.setText("");
+	runtime.ctx.ui.requestRender();
+}
+
+function formatAccountOption(account: SelectableOAuthAccount, index: number, current: boolean): string {
+	const label = current ? theme.fg("success", `${account.label}${ACCOUNT_CURRENT_MARKER}`) : account.label;
+	return `${index + 1}. ${label}`;
+}
+
+export async function handleAccountSlashCommand(runtime: TuiSlashCommandRuntime): Promise<SlashCommandResult> {
+	const { session } = runtime.ctx;
+	const model = session.model;
+	if (!model) {
+		runtime.ctx.showStatus("No model is currently selected.");
+		clearAccountCommandInput(runtime);
+		return commandConsumed();
+	}
+
+	const provider = normalizeAccountProvider(model.provider);
+	if (!provider) {
+		runtime.ctx.showStatus(`/account: ${model.provider} 지원하지 않음.`);
+		clearAccountCommandInput(runtime);
+		return commandConsumed();
+	}
+
+	const authStorage = session.modelRegistry.authStorage;
+	try {
+		await authStorage.reload();
+		const accounts = selectableOAuthAccountsForProvider(authStorage.listCredentialIdentities(provider));
+		if (accounts.length === 0) {
+			runtime.ctx.showStatus(`${provider} OAuth account 없음.`);
+			clearAccountCommandInput(runtime);
+			return commandConsumed();
+		}
+
+		const currentSelector = authStorage.getEffectiveSelectedCredentialSelector(provider, session.sessionId);
+		const currentAccountIndex = accounts.findIndex(account =>
+			credentialSelectorsEqual(account.selector, currentSelector),
+		);
+		const options = [
+			currentAccountIndex === -1
+				? theme.fg("success", `${ACCOUNT_AUTO_OPTION}${ACCOUNT_CURRENT_MARKER}`)
+				: ACCOUNT_AUTO_OPTION,
+			...accounts.map((account, index) => formatAccountOption(account, index, index === currentAccountIndex)),
+		];
+		const selected = await runtime.ctx.showHookSelector(`Select account for ${model.provider}/${model.id}`, options, {
+			initialIndex: currentAccountIndex === -1 ? 0 : currentAccountIndex + 1,
+		});
+		const selectedIndex = options.indexOf(selected ?? "");
+		if (selectedIndex === -1) {
+			clearAccountCommandInput(runtime);
+			return commandConsumed();
+		}
+
+		if (selectedIndex === 0) {
+			authStorage.removeRuntimeCredentialSelector(provider);
+			runtime.ctx.showStatus(`${provider}: ${ACCOUNT_AUTO_OPTION}`);
+		} else {
+			const account = accounts[selectedIndex - 1];
+			if (!account) throw new Error("account selection unavailable");
+			authStorage.setRuntimeCredentialSelector(provider, account.selector);
+			runtime.ctx.showStatus(`${provider}: ${account.label}`);
+		}
+	} catch {
+		runtime.ctx.showStatus("Failed to update account selection.");
+	}
+	clearAccountCommandInput(runtime);
+	return commandConsumed();
+}
 
 function refreshStatusLine(ctx: InteractiveModeContext): void {
 	ctx.statusLine.invalidate();
@@ -629,6 +708,11 @@ const BUILTIN_SLASH_COMMAND_REGISTRY: ReadonlyArray<SlashCommandSpec> = [
 			}
 			runtime.ctx.editor.setText("");
 		},
+	},
+	{
+		name: "account",
+		description: "Select OAuth account for the current model",
+		handleTui: (_command, runtime) => handleAccountSlashCommand(runtime),
 	},
 	{
 		name: "model",
